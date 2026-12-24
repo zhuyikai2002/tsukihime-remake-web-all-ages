@@ -120,6 +120,14 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 
 或把 APK 传到手机，允许「安装未知来源应用」后直接安装。安装需要约 1.5 GB 可用空间。
 
+### 6. 同步到 NAS（可选）
+
+```bash
+bash android/scripts/sync-to-nas.sh
+```
+
+按 `recording-timer` 的目录约定写入 Alist 根存储的 `/tsukihime-remaster/`：APK、`SHA256SUMS` 与 `BUILD.md`（版本、校验和、构建命令、运行时说明）。脚本要求外置盘 `/Volumes/Untitled` 已挂载，否则直接报错退出。
+
 ---
 
 ## 存档位置与协议差异
