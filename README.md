@@ -112,7 +112,20 @@ android/app/build/outputs/apk/release/app-release.apk   # 约 1.4 GB
 > 首次构建会下载 AGP / Kotlin 依赖；`mergeAssets` 需要复制 1.4 GB 到 `build/intermediates`，耗时数分钟属正常。
 > `release` 当前使用 debug 签名（可直接侧载安装）。如需正式签名，在 `app/build.gradle.kts` 中添加 `signingConfigs.release` 并替换 `buildTypes.release.signingConfig`。
 
-### 5. 安装
+### 5. 应用内更新（双源）
+
+APK 内置更新检查，启动 20 秒后自动查询一次（6 小时内不重复）：
+
+| 源 | 默认 | 清单地址 |
+| --- | --- | --- |
+| NAS 镜像 | ✅ | `https://nas.rikbyte.com:8443/d/tsukihime-remaster/latest.json` |
+| GitHub Releases | 可选 | `https://github.com/.../releases/latest/download/latest.json` |
+
+在「发现新版本」对话框点「切换来源」即可在两者间切换；选择持久化在 `tsukihime_update` SharedPreferences。
+下载完成后按 `latest.json` 的 `sha256` 校验，再经 FileProvider 拉起系统安装器（需允许「安装未知应用」）。
+
+### 6. 安装
+
 
 ```bash
 adb install -r android/app/build/outputs/apk/release/app-release.apk
@@ -120,7 +133,7 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 
 或把 APK 传到手机，允许「安装未知来源应用」后直接安装。安装需要约 1.5 GB 可用空间。
 
-### 6. 同步到 NAS（可选）
+### 7. 同步到 NAS（可选）
 
 ```bash
 bash android/scripts/sync-to-nas.sh
