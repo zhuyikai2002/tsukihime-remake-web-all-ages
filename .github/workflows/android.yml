@@ -335,8 +335,9 @@ jobs:
           uploaded = skipped = 0
           for fp in sorted(glob.glob("dl/*")):
               name = os.path.basename(fp)
-              # latest.json / BUILD.md / SHA256SUMS 每次都刷新，APK 只补缺失
-              if name in existing and not name.endswith((".json", ".md", "SHA256SUMS")):
+              # 清单与说明每次刷新；APK 即使同名也覆盖——同一 versionCode 的
+              # 重新构建 SHA 会变，只补缺失会让 latest.json 与 APK 对不上。
+              if name in existing and not name.endswith((".json", ".md", "SHA256SUMS", ".apk")):
                   skipped += 1
                   continue
               data = open(fp, "rb").read()
