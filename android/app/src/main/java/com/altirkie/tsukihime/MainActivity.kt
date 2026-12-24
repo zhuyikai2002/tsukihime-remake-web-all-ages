@@ -73,6 +73,9 @@ class MainActivity : Activity() {
 		// 必须在 setContentView 之后：window.insetsController 依赖已创建的 DecorView
 		hideSystemBars()
 		webView.loadUrl("http://127.0.0.1:$port/")
+
+		// 延后检查更新：先让游戏把贴图/语音加载完，避免抢带宽
+		webView.postDelayed({ runCatching { UpdateManager.maybeCheck(this) } }, 20_000)
 	}
 
 	override fun onWindowFocusChanged(hasFocus: Boolean) {

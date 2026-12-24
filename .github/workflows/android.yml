@@ -200,11 +200,150 @@ jobs:
             echo "- 本构建使用 debug 签名；原作与资源版权归 TYPE-MOON 所有，仅供个人学习与同人交流，严禁商业用途。"
           } > "$RUNNER_TEMP/notes.md"
 
+          size=$(stat -c%s "$out")
+          # 应用内更新清单：Android 端按 versionCode 比较，默认从 NAS 取，
+          # 用户可在设置里切到 GitHub Releases（githubUrl）。
+          cat > latest.json <<JSON
+          {
+            "version": "${VERSION}",
+            "versionCode": ${CODE},
+            "url": "https://nas.rikbyte.com:8443/d/tsukihime-remaster/${out}",
+            "githubUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/${out}",
+            "sha256": "${sha}",
+            "size": ${size},
+            "notes": "上游 ${TAG}",
+            "publishedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          JSON
+          echo "$sha  ${out}" > SHA256SUMS
+          cat > BUILD.md <<MD
+          # 月姬 · 重制版 · Android 自打包版 ${VERSION}
+
+          | 项 | 值 |
+          | --- | --- |
+          | 版本 | ${VERSION}（versionCode ${CODE}） |
+          | 文件 | \`${out}\` |
+          | 体积 | $(du -h "$out" | cut -f1) |
+          | SHA-256 | \`${sha}\` |
+          | 包名 | \`com.altirkie.tsukihime.remaster\` |
+          | 最低系统 | Android 8.0（API 26）/ targetSdk 36 |
+          | 上游 | \`${TAG}\` |
+          | 构建 | GitHub Actions [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
+
+          ## 安装
+
+          \`\`\`bash
+          adb install -r ${out}
+          \`\`\`
+
+          ## 运行时
+
+          - 1.3 GB 画面/语音全部内置于 APK，安装后完全离线，无外部网络请求。
+          - 内置 HTTP 服务器监听 \`127.0.0.1:18888\`，资源用 \`AssetFileDescriptor\` 偏移直读。
+          - 存档：App 私有目录 \`files/saves/tsukihime_autosave.thfull\`（含 \`.bak\`），游戏内可导出 \`.thfull\`。
+          - debug 签名，仅供个人侧载；卸载会删除私有目录中的存档。
+
+          ## 版权
+
+          原作与资源版权归 TYPE-MOON 所有；本项目为免费非营利同人重制，严禁商用与倒卖。
+          MD
+
       - name: 发布 Release
         run: |
           set -euo pipefail
           gh release create "android-${TAG}" \
             "${APK_NAME}-${VERSION}-android.apk" \
+            latest.json \
+            BUILD.md \
+            SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --title "Android 自打包：月姬 · 重制版 ${VERSION}" \
             --notes-file "$RUNNER_TEMP/notes.md"
+
+  # ---------------------------------------------------------------------------
+  # 镜像到自建 NAS（Alist）：Release 完成后把 APK 与元数据推到 /tsukihime-remaster。
+  # 更新器默认读这里的 latest.json（内网直连快、不受 Cloudflare 跨境影响）。
+  # ---------------------------------------------------------------------------
+  publish-nas:
+    name: Mirror to NAS
+    needs: [resolve, build]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 下载本次 Release 资产
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "android-${{ needs.resolve.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" --dir dl
+          ls -lh dl
+
+      - name: 上传到 Alist /tsukihime-remaster
+        env:
+          ALIST_USER: ${{ secrets.ALIST_USER }}
+          ALIST_PASS: ${{ secrets.ALIST_PASS }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import glob, json, os, urllib.parse, urllib.request
+
+          base = "https://nas.rikbyte.com:8443"
+          user, pwd = os.environ.get("ALIST_USER", ""), os.environ.get("ALIST_PASS", "")
+          if not user or not pwd:
+              print("未配置 ALIST_USER/ALIST_PASS，跳过 NAS 镜像")
+              raise SystemExit(0)
+
+          res = json.loads(
+              urllib.request.urlopen(
+                  urllib.request.Request(
+                      f"{base}/api/auth/login",
+                      data=json.dumps({"username": user, "password": pwd}).encode(),
+                      headers={"Content-Type": "application/json"},
+                  ),
+                  timeout=20,
+              ).read().decode()
+          )
+          assert res.get("code") == 200, f"Alist 登录失败: {res}"
+          token = res["data"]["token"]
+
+          def api(path, payload):
+              req = urllib.request.Request(
+                  f"{base}{path}",
+                  data=json.dumps(payload).encode(),
+                  headers={"Authorization": token, "Content-Type": "application/json"},
+              )
+              return json.loads(urllib.request.urlopen(req, timeout=60).read().decode())
+
+          api("/api/fs/mkdir", {"path": "/tsukihime-remaster"})
+          listing = api("/api/fs/list", {"path": "/tsukihime-remaster", "page": 1, "per_page": 500})
+          existing = {e["name"] for e in (listing.get("data") or {}).get("content") or []}
+
+          uploaded = skipped = 0
+          for fp in sorted(glob.glob("dl/*")):
+              name = os.path.basename(fp)
+              # latest.json / BUILD.md / SHA256SUMS 每次都刷新，APK 只补缺失
+              if name in existing and not name.endswith((".json", ".md", "SHA256SUMS")):
+                  skipped += 1
+                  continue
+              data = open(fp, "rb").read()
+              remote = f"/tsukihime-remaster/{name}"
+              ureq = urllib.request.Request(
+                  f"{base}/api/fs/put",
+                  data=data,
+                  method="PUT",
+                  headers={
+                      "Authorization": token,
+                      "File-Path": urllib.parse.quote(remote),
+                      "Content-Type": "application/octet-stream",
+                      "Content-Length": str(len(data)),
+                  },
+              )
+              ures = json.loads(urllib.request.urlopen(ureq, timeout=1800).read().decode())
+              assert ures.get("code") == 200, f"上传 {name} 失败: {ures}"
+              uploaded += 1
+              print(f"已上传 {remote}")
+          print(f"完成：上传 {uploaded}，跳过 {skipped}")
+          PY

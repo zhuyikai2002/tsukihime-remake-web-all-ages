@@ -60,6 +60,11 @@ kotlin {
 	jvmToolchain(21)
 }
 
+dependencies {
+	// FileProvider：API 24+ 安装 APK 必须用 content:// URI
+	implementation("androidx.core:core-ktx:1.13.1")
+}
+
 tasks.register("checkGameAssets") {
 	doFirst {
 		val index = File(gameAssetsDir, "index.html")
