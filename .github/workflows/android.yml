@@ -248,6 +248,14 @@ jobs:
           原作与资源版权归 TYPE-MOON 所有；本项目为免费非营利同人重制，严禁商用与倒卖。
           MD
 
+      - name: 清理同名 Release（force 重建）
+        if: inputs.force == true || inputs.force == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete "android-${TAG}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+
       - name: 发布 Release
         run: |
           set -euo pipefail
