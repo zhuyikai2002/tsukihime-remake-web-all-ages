@@ -16,7 +16,7 @@
 		android:theme="@style/AppTheme">
 
 		<activity
-			android:name=".MainActivity"
+			android:name="com.altirkie.tsukihime.MainActivity"
 			android:exported="true"
 			android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
 			android:launchMode="singleTask"

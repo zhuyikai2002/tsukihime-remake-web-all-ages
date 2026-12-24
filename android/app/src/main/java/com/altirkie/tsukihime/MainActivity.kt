@@ -34,7 +34,6 @@ class MainActivity : Activity() {
 			window.attributes.layoutInDisplayCutoutMode =
 				WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
 		}
-		hideSystemBars()
 
 		server = LocalServer(applicationContext).also { port = it.start() }
 
@@ -71,6 +70,8 @@ class MainActivity : Activity() {
 			}
 		}
 		setContentView(webView)
+		// 必须在 setContentView 之后：window.insetsController 依赖已创建的 DecorView
+		hideSystemBars()
 		webView.loadUrl("http://127.0.0.1:$port/")
 	}
 
@@ -82,10 +83,12 @@ class MainActivity : Activity() {
 	private fun hideSystemBars() {
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 			window.setDecorFitsSystemWindows(false)
-			window.insetsController?.let { controller ->
-				controller.hide(WindowInsets.Type.systemBars())
-				controller.systemBarsBehavior =
-					WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+			runCatching {
+				window.insetsController?.let { controller ->
+					controller.hide(WindowInsets.Type.systemBars())
+					controller.systemBarsBehavior =
+						WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+				}
 			}
 		} else {
 			@Suppress("DEPRECATION")
