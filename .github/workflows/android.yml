@@ -1,0 +1,205 @@
+name: Build Android APK
+
+# 手动触发：可指定上游 tag；定时：每天检查上游新 Release，有新版本自动重打包。
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: '上游 release tag（留空自动取最新，如 v1.9.10-all-ages）'
+        required: false
+        default: ''
+      force:
+        description: '即使已存在同名 release 也重新构建'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 19 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: heruixii/tsukihime-remake-web-all-ages
+  APK_NAME: TsukihimeRemaster
+
+jobs:
+  resolve:
+    name: 解析上游版本
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      code: ${{ steps.r.outputs.code }}
+      should_build: ${{ steps.r.outputs.should_build }}
+    steps:
+      - name: 取上游最新 Release 并判断是否需要构建
+        id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.upstream_tag }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh release view --repo "$UPSTREAM_REPO" --json tagName -q .tagName)
+          fi
+          echo "上游 tag: $tag"
+
+          version="${tag#v}"
+          version="${version%%-*}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+(\.[0-9]+){1,2}$'; then
+            echo "::error::无法从 tag 解析版本号：$tag（期望形如 v1.9.10-all-ages）"
+            exit 1
+          fi
+          code=$(awk -F. '{printf "%d", $1 * 10000 + $2 * 100 + $3}' <<< "${version}.0")
+
+          should_build=true
+          if [ "${FORCE:-}" = "true" ]; then
+            echo "force=true，强制重建"
+          elif gh release view "android-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "android-$tag 已发布，跳过构建"
+            should_build=false
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "code=$code"
+            echo "should_build=$should_build"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 构建 APK
+    needs: resolve
+    if: needs.resolve.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      CODE: ${{ needs.resolve.outputs.code }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 检出本仓库（保留 android/ 与 workflow）
+        uses: actions/checkout@v4
+
+      - name: 释放磁盘空间
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 SDK 平台与构建工具
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          echo "SDK: ${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+
+      - name: 按上游 tag 检出源码
+        run: |
+          set -euo pipefail
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags --depth=1 upstream "refs/tags/${TAG}"
+          # 覆盖工作树为上游该 tag 的内容；android/ 与 .github/ 不在上游包内，会被保留
+          git checkout FETCH_HEAD -- .
+          echo "已检出上游 $TAG："
+          git log --oneline -1
+
+      - name: 安装前端依赖并构建
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: 下载上游 Portable 整合包
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/portable"
+          gh release download "$TAG" --repo "$UPSTREAM_REPO" --pattern "*Portable.zip" --dir "$RUNNER_TEMP/dl"
+          ls -lh "$RUNNER_TEMP/dl"
+          unzip -q "$RUNNER_TEMP"/dl/*Portable.zip -d "$RUNNER_TEMP/portable"
+          du -sh "$RUNNER_TEMP/portable"
+
+      - name: 合并资源到 android/game
+        run: |
+          set -euo pipefail
+          root=$(find "$RUNNER_TEMP/portable" -maxdepth 2 -type d -name app -printf '%h\n' | head -1)
+          echo "整合包根目录: $root"
+          TSUKI_PORTABLE_DIR="$root" node android/scripts/prepare-assets.mjs
+          du -sh android/game
+
+      - name: 构建 release APK
+        run: |
+          set -euo pipefail
+          echo "sdk.dir=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" > android/local.properties
+          cd android
+          ./gradlew assembleRelease --no-daemon --console=plain \
+            -PversionName="$VERSION" -PversionCode="$CODE"
+
+      - name: 准备发布产物
+        run: |
+          set -euo pipefail
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          out="${APK_NAME}-${VERSION}-android.apk"
+          mv "$apk" "$out"
+          ls -lh "$out"
+          sha=$(sha256sum "$out" | cut -d' ' -f1)
+          echo "SHA256=$sha" >> "$GITHUB_ENV"
+          {
+            echo "## 月姬 · 重制版 Android 自打包版 ${VERSION}"
+            echo
+            echo "- 上游版本：[\`${TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG})"
+            echo "- 包名：\`com.altirkie.tsukihime.remaster\`"
+            echo "- 体积：$(du -h "$out" | cut -f1)"
+            echo "- SHA-256：\`$sha\`"
+            echo
+            echo "### 安装"
+            echo
+            echo '```bash'
+            echo "adb install -r $out"
+            echo '```'
+            echo
+            echo "或允许「安装未知来源应用」后直接安装。需要 Android 8.0+ 与较新的 System WebView。"
+            echo
+            echo "### 说明"
+            echo
+            echo "- 1.3 GB 画面/语音全部内置于 APK，安装后完全离线运行，无外部网络请求。"
+            echo "- 存档位于 App 私有目录 \`files/saves/tsukihime_autosave.thfull\`，游戏内可导出 \`.thfull\` 跨设备迁移。"
+            echo "- 构建流程：上游 tag 源码 + 上游 Portable.zip 资源 + 本仓库 \`android/\` 工程。"
+            echo "- 本构建使用 debug 签名；原作与资源版权归 TYPE-MOON 所有，仅供个人学习与同人交流，严禁商业用途。"
+          } > "$RUNNER_TEMP/notes.md"
+
+      - name: 发布 Release
+        run: |
+          set -euo pipefail
+          gh release create "android-${TAG}" \
+            "${APK_NAME}-${VERSION}-android.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Android 自打包：月姬 · 重制版 ${VERSION}" \
+            --notes-file "$RUNNER_TEMP/notes.md"

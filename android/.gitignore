@@ -1,0 +1,11 @@
+# 组装的游戏资源（1.3 GB+，不入库）
+/game/
+# 构建产物
+/build/
+/app/build/
+/local.properties
+/.gradle/
+/.idea/
+*.iml
+*.apk
+*.aab

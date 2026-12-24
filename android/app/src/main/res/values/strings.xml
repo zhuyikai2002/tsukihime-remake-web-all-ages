@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">月姬 · 重制版</string>
+	<string name="exit_title">退出游戏</string>
+	<string name="exit_message">确定要退出《月姬 · 重制版》吗？存档会自动保留。</string>
+	<string name="exit_confirm">退出</string>
+	<string name="exit_cancel">继续游玩</string>
+</resources>
