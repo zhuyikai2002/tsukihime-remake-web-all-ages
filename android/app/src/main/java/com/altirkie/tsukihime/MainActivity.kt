@@ -1,14 +1,20 @@
 package com.altirkie.tsukihime
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -20,6 +26,7 @@ import android.webkit.WebViewClient
 class MainActivity : Activity() {
 
 	private lateinit var webView: WebView
+	private lateinit var updateButton: TextView
 	private var server: LocalServer? = null
 	private var port = LocalServer.BASE_PORT
 
@@ -69,13 +76,111 @@ class MainActivity : Activity() {
 				}
 			}
 		}
-		setContentView(webView)
+		val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+		root.addView(webView)
+		updateButton = createUpdateButton()
+		root.addView(updateButton)
+		setContentView(root)
 		// 必须在 setContentView 之后：window.insetsController 依赖已创建的 DecorView
 		hideSystemBars()
 		webView.loadUrl("http://127.0.0.1:$port/")
 
+		requestNotificationPermission()
+		refreshUpdateButton()
+
 		// 延后检查更新：先让游戏把贴图/语音加载完，避免抢带宽
 		webView.postDelayed({ runCatching { UpdateManager.maybeCheck(this) } }, 20_000)
+	}
+
+	override fun onResume() {
+		super.onResume()
+		// 从「安装未知应用」设置页返回时，续上刚才被中断的安装
+		runCatching { UpdateManager.resumePendingInstall(this) }
+		refreshUpdateButton()
+	}
+
+	/**
+	 * 右上角的更新入口。默认低透明度避免干扰游戏画面，触摸时恢复。
+	 * 有已下载的包时图标变成安装提示，点击直接续装。
+	 */
+	private fun createUpdateButton(): TextView {
+		val size = (44 * resources.displayMetrics.density).toInt()
+		val margin = (16 * resources.displayMetrics.density).toInt()
+		return TextView(this).apply {
+			gravity = Gravity.CENTER
+			setTextColor(Color.WHITE)
+			textSize = 20f
+			alpha = 0.35f
+			background = GradientDrawable().apply {
+				shape = GradientDrawable.OVAL
+				setColor(Color.argb(110, 0, 0, 0))
+				setStroke(2, Color.argb(140, 255, 255, 255))
+			}
+			layoutParams = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.END).apply {
+				topMargin = margin
+				rightMargin = margin
+			}
+			setOnClickListener {
+				alpha = 0.35f
+				showUpdateMenu()
+			}
+			setOnLongClickListener {
+				alpha = 0.35f
+				toggleUpdateSource()
+				true
+			}
+		}
+	}
+
+	private fun refreshUpdateButton() {
+		updateButton.text = if (UpdateManager.hasPendingInstall(this)) "⤓" else "⟳"
+	}
+
+	private fun toast(msg: String) {
+		runCatching {
+			android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	private fun showUpdateMenu() {
+		if (UpdateManager.hasPendingInstall(this)) {
+			AlertDialog.Builder(this)
+				.setTitle(R.string.update_install_prompt)
+				.setPositiveButton(R.string.update_download) { _, _ ->
+					UpdateManager.install(this)
+				}
+				.setNeutralButton(R.string.update_check) { _, _ ->
+					UpdateManager.check(this, silent = false)
+				}
+				.setNegativeButton(android.R.string.cancel, null)
+				.show()
+			return
+		}
+		UpdateManager.check(this, silent = false)
+	}
+
+	private fun toggleUpdateSource() {
+		val next = if (UpdateManager.source(this) == UpdateManager.SOURCE_NAS) {
+			UpdateManager.SOURCE_GITHUB
+		} else {
+			UpdateManager.SOURCE_NAS
+		}
+		UpdateManager.setSource(this, next)
+		val label = getString(
+			if (next == UpdateManager.SOURCE_GITHUB) {
+				R.string.update_source_github
+			} else {
+				R.string.update_source_nas
+			},
+		)
+		toast(getString(R.string.update_source_changed, label))
+	}
+
+	/** 通知栏进度需要 API 33+ 的运行时权限；拒绝则静默降级为对话框进度。 */
+	private fun requestNotificationPermission() {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+		if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+		runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41) }
 	}
 
 	override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -109,6 +214,9 @@ class MainActivity : Activity() {
 		AlertDialog.Builder(this)
 			.setTitle(R.string.exit_title)
 			.setMessage(R.string.exit_message)
+			.setNeutralButton(R.string.update_check) { _, _ ->
+				UpdateManager.check(this, silent = false)
+			}
 			.setNegativeButton(R.string.exit_cancel, null)
 			.setPositiveButton(R.string.exit_confirm) { _, _ ->
 				runCatching { super.onBackPressed() }

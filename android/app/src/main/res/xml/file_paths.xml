@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-	<cache-path name="updates" path="." />
+	<!-- 下载目录放在 filesDir/updates：cacheDir 会被系统清理，
+	     用户授权"安装未知应用"返回后会找不到安装包 -->
+	<files-path name="updates" path="updates/" />
+	<cache-path name="cache" path="." />
 </paths>
