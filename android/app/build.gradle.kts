@@ -35,12 +35,34 @@ android {
 		assets.srcDirs("src/main/assets", gameAssetsDir)
 	}
 
+	/**
+	 * 固定签名。
+	 *
+	 * 应用内更新依赖「覆盖安装」，而 Android 要求新旧包签名一致。CI 每次用临时 debug
+	 * keystore 会让更新必然失败（INSTALL_FAILED_UPDATE_INCOMPATIBLE），所以这里用仓库内置的
+	 * 固定 keystore：本地构建与 CI 产物能互相覆盖。
+	 *
+	 * 代价是密钥公开，无法防止他人伪造同名 APK（本项目免费非营利，接受该风险）；
+	 * 若将来要上架或商用，必须换成私密 keystore 并轮换包名。
+	 */
+	signingConfigs {
+		create("tsukihime") {
+			storeFile = rootProject.file("keystore/tsukihime.jks")
+			storePassword = "tsukihime-remaster"
+			keyAlias = "tsukihime"
+			keyPassword = "tsukihime-remaster"
+		}
+	}
+
 	buildTypes {
 		release {
 			isMinifyEnabled = false
 			isShrinkResources = false
-			// 侧载发行：使用 debug 签名即可安装；如需正式签名，提供 keystore.properties 后切换。
-			signingConfig = signingConfigs.getByName("debug")
+			signingConfig = signingConfigs.getByName("tsukihime")
+		}
+		debug {
+			// debug 也用同一签名，方便本地验证「下载 → 覆盖安装」全链路
+			signingConfig = signingConfigs.getByName("tsukihime")
 		}
 	}
 
