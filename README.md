@@ -122,9 +122,33 @@ APK 内置更新检查，启动 20 秒后自动查询一次（6 小时内不重�
 | GitHub Releases | 可选 | `https://github.com/.../releases/latest/download/latest.json` |
 
 在「发现新版本」对话框点「切换来源」即可在两者间切换；选择持久化在 `tsukihime_update` SharedPreferences。
-下载完成后按 `latest.json` 的 `sha256` 校验，再经 FileProvider 拉起系统安装器（需允许「安装未知应用」）。
 
-### 6. 安装
+**界面入口**：游戏右上角有一个半透明的圆形按钮（默认 `⟳`）。单击检查更新，长按切换更新源；
+有已下载未安装的包时图标变成 `⤓`，单击直接续装。退出确认框里也有「检查更新」。
+
+**下载**：
+- 安装包落在 `filesDir/updates/`（不是 `cacheDir`，系统清缓存不会删掉）
+- 支持 HTTP Range 续传，中断后继续而不必重下 1.4 GB
+- 进度推送到通知栏（频道「更新下载」），对话框可点「后台下载」退出继续玩
+- 完成后按 `latest.json` 的 `sha256` 校验，再经 FileProvider 拉起系统安装器
+
+**授权中断会自愈**：首次安装需要「安装未知应用」权限，跳转设置页时待安装状态已持久化。
+授权后返回应用，`onResume` 自动续上安装，不需要重新下载。
+
+### 6. 签名
+
+`android/keystore/tsukihime.jks` 是固定签名（release 与 debug 共用），密码见 `app/build.gradle.kts`。
+这样本地构建与 CI 产物可以互相覆盖安装 —— 应用内更新依赖这一点。
+
+> [!WARNING]
+> **旧版本需卸载一次**：2026-12-24 及更早的 APK 使用 CI 临时 debug keystore，签名与新版本不同，
+> 覆盖安装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。装过那些版本的设备需要先卸载
+> （存档可在游戏内导出 `.thfull`，或用 `adb shell run-as ... cat files/saves/` 取出）。
+
+密钥公开意味着他人可以伪造同名 APK；本项目免费非营利，接受该风险。
+若将来上架或商用，必须换成私密 keystore 并同时更换包名。
+
+### 7. 安装
 
 
 ```bash
@@ -133,7 +157,7 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 
 或把 APK 传到手机，允许「安装未知来源应用」后直接安装。安装需要约 1.5 GB 可用空间。
 
-### 7. 同步到 NAS（可选）
+### 8. 同步到 NAS（可选）
 
 ```bash
 bash android/scripts/sync-to-nas.sh
