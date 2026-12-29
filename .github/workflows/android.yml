@@ -12,6 +12,10 @@ on:
         description: '即使已存在同名 release 也重新构建'
         type: boolean
         default: false
+      revision:
+        description: '本地修订号：0 = 上游原版；>0 生成 1.9.10-1 这类本地版本（versionCode = 上游码×100+修订）'
+        required: false
+        default: '0'
   schedule:
     - cron: '0 19 * * *'
 
@@ -35,6 +39,7 @@ jobs:
       tag: ${{ steps.r.outputs.tag }}
       version: ${{ steps.r.outputs.version }}
       code: ${{ steps.r.outputs.code }}
+      release_tag: ${{ steps.r.outputs.release_tag }}
       should_build: ${{ steps.r.outputs.should_build }}
     steps:
       - name: 取上游最新 Release 并判断是否需要构建
@@ -42,6 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ github.event.inputs.upstream_tag }}
+          INPUT_REV: ${{ github.event.inputs.revision }}
           FORCE: ${{ github.event.inputs.force }}
         run: |
           set -euo pipefail
@@ -57,20 +63,36 @@ jobs:
             echo "::error::无法从 tag 解析版本号：$tag（期望形如 v1.9.10-all-ages）"
             exit 1
           fi
-          code=$(awk -F. '{printf "%d", $1 * 10000 + $2 * 100 + $3}' <<< "${version}.0")
+          # 上游码 × 100 + 本地修订：保证同一上游版本的本地重建可以递增，
+          # 且永远小于下一个上游小版本（1.9.11 → 1091100 > 1091001）。
+          rev="${INPUT_REV:-0}"
+          case "$rev" in
+            ''|*[!0-9]*) echo "::error::revision 必须是整数：$rev"; exit 1 ;;
+          esac
+          base=$(awk -F. '{printf "%d", $1 * 10000 + $2 * 100 + $3}' <<< "${version}.0")
+          code=$(( base * 100 + rev ))
+
+          if [ "$rev" -gt 0 ]; then
+            version="${version}-${rev}"
+            release_tag="android-${tag}-r${rev}"
+          else
+            release_tag="android-${tag}"
+          fi
 
           should_build=true
           if [ "${FORCE:-}" = "true" ]; then
             echo "force=true，强制重建"
-          elif gh release view "android-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "android-$tag 已发布，跳过构建"
+          elif gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$release_tag 已发布，跳过构建"
             should_build=false
           fi
 
+          echo "版本: $version（versionCode $code），Release: $release_tag"
           {
             echo "tag=$tag"
             echo "version=$version"
             echo "code=$code"
+            echo "release_tag=$release_tag"
             echo "should_build=$should_build"
           } >> "$GITHUB_OUTPUT"
 
@@ -84,6 +106,7 @@ jobs:
       TAG: ${{ needs.resolve.outputs.tag }}
       VERSION: ${{ needs.resolve.outputs.version }}
       CODE: ${{ needs.resolve.outputs.code }}
+      REL_TAG: ${{ needs.resolve.outputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 检出本仓库（保留 android/ 与 workflow）
@@ -254,12 +277,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release delete "android-${TAG}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release delete "$REL_TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
 
       - name: 发布 Release
         run: |
           set -euo pipefail
-          gh release create "android-${TAG}" \
+          gh release create "$REL_TAG" \
             "${APK_NAME}-${VERSION}-android.apk" \
             latest.json \
             BUILD.md \
@@ -285,7 +308,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dl
-          gh release download "android-${{ needs.resolve.outputs.tag }}" \
+          gh release download "${{ needs.resolve.outputs.release_tag }}" \
             --repo "$GITHUB_REPOSITORY" --dir dl
           ls -lh dl
 
